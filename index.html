@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Visita Bilíngue</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#111;color:#fff;font-family:system-ui,sans-serif}
+[hidden]{display:none!important}
+#start{min-height:100%;display:flex;flex-direction:column;justify-content:center;gap:16px;padding:24px;text-align:center}
+button{font-size:18px;padding:16px;border:0;border-radius:12px;background:#2a2a2a;color:#fff}
+button.main{background:#1a7f5a;font-weight:600}
+button.end{background:#b3261e}
+video{position:fixed;background:#000}
+#remote{inset:0;width:100%;height:100%;object-fit:contain}
+#local{right:12px;top:12px;width:28%;max-width:160px;border-radius:10px}
+#status{position:fixed;left:12px;top:12px;max-width:60%;background:#000a;padding:8px 10px;border-radius:8px;font-size:14px}
+#bar{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px 12px calc(12px + env(safe-area-inset-bottom))}
+#bar button{font-size:15px;padding:13px}
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>Visita Bilíngue</h1>
+  <p id="intro"></p>
+  <button id="go" class="main"></button>
+  <p id="error" role="alert"></p>
+</div>
+
+<div id="call" hidden>
+  <video id="remote" autoplay playsinline></video>
+  <video id="local" autoplay playsinline muted></video>
+  <div id="status"></div>
+  <div id="bar">
+    <button id="share" class="main"></button>
+    <button id="flip"></button>
+    <button id="dual">Duas câmeras</button>
+    <button id="mic"></button>
+    <button id="end" class="end"></button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const room = location.hash.slice(1);
+const isGuest = !!room;            // quem abre o link é o cliente (inglês)
+const T = isGuest ? {
+  intro:"You were invited to a live property tour. Allow camera and microphone when asked.",
+  go:"Join the visit", flip:"Switch camera", off:"Mute", on:"Unmute", end:"Leave",
+  wait:"Connecting to your agent…", live:"Connected", left:"The call has ended.",
+  denied:"Please allow camera and microphone, and open this link in Chrome or Safari.",
+  fail:"Could not connect. Check your internet and reload the page.", tap:"Tap the screen to hear the sound"
+} : {
+  intro:"Crie a visita e envie o link ao cliente.",
+  go:"Criar visita", flip:"Virar câmera", off:"Desligar microfone", on:"Ligar microfone", end:"Encerrar",
+  wait:"Envie o link e aguarde o cliente…", live:"Cliente conectado", left:"O cliente saiu. O mesmo link continua valendo.",
+  denied:"Permita o uso da câmera e do microfone e abra a página no Chrome ou Safari.",
+  fail:"Não foi possível conectar. Verifique a internet e recarregue a página.", tap:"Toque na tela para ouvir o som"
+};
+const $ = id => document.getElementById(id);
+document.documentElement.lang = isGuest ? "en" : "pt-BR";
+$("intro").textContent = T.intro;
+$("go").textContent = T.go;
+$("flip").textContent = T.flip;
+$("mic").textContent = T.off;
+$("end").textContent = T.end;
+$("share").textContent = "Enviar link";
+$("share").hidden = isGuest;
+$("dual").hidden = isGuest;
+
+let peer, stream, call, hostId, ended = false, micOn = true;
+let facing = isGuest ? "user" : "environment";   // corretor começa na câmera traseira
+const status = text => $("status").textContent = text;
+
+function newId(){
+  const a = crypto.getRandomValues(new Uint8Array(12));
+  return "vb-" + Array.from(a, b => b.toString(16).padStart(2,"0")).join("");
+}
+
+$("go").onclick = async () => {
+  if (typeof Peer === "undefined") { $("error").textContent = T.fail; return; }
+  $("go").disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:facing, width:{ideal:1280}},
+      audio:{echoCancellation:true, noiseSuppression:true}
+    });
+  } catch (e) {
+    $("error").textContent = T.denied; $("go").disabled = false; return;
+  }
+  $("local").srcObject = stream;
+  $("start").hidden = true; $("call").hidden = false;
+  status(T.wait);
+  keepAwake();
+  connect();
+};
+
+function connect(){
+  hostId = isGuest ? room : newId();
+  peer = isGuest ? new Peer() : new Peer(hostId);
+
+  peer.on("open", () => { if (isGuest) dial(); });
+
+  peer.on("call", incoming => {
+    if (isGuest) return;
+    if (call && call.open) { incoming.close(); return; }   // só um cliente por vez
+    attach(incoming);
+    incoming.answer(outgoing());
+  });
+
+  peer.on("disconnected", reconnect);
+  peer.on("error", e => {
+    if (e.type === "peer-unavailable") {       // corretor ainda não está na sala
+      status(T.wait); setTimeout(dial, 3000);
+    } else status(T.fail);
+  });
+}
+
+function reconnect(){
+  if (!ended && peer && peer.disconnected && !peer.destroyed) peer.reconnect();
+}
+
+function dial(){
+  if (ended || (call && call.open)) return;
+  attach(peer.call(hostId, outgoing()));
+}
+
+function attach(c){
+  call = c;
+  c.on("stream", remote => {
+    $("remote").srcObject = remote;
+    status(T.live);
+    $("remote").play().catch(() => status(T.tap));
+  });
+  c.on("close", () => {
+    if (ended || call !== c) return;
+    call = null; $("remote").srcObject = null; status(T.left);
+  });
+}
+
+document.body.addEventListener("click", () => {
+  if ($("remote").srcObject && $("remote").paused)
+    $("remote").play().then(() => status(T.live)).catch(() => {});
+});
+
+$("share").onclick = async () => {
+  const url = location.origin + location.pathname + "#" + hostId;
+  const text = "Join our live property tour: " + url;
+  try {
+    if (navigator.share) await navigator.share({text});
+    else { await navigator.clipboard.writeText(text); status("Link copiado."); }
+  } catch (e) {
+    if (e.name !== "AbortError") prompt("Copie o link:", url);
+  }
+};
+
+$("flip").onclick = async () => {
+  stopDual();
+  $("flip").disabled = true;
+  const next = facing === "user" ? "environment" : "user";
+  stream.getVideoTracks().forEach(t => { t.stop(); stream.removeTrack(t); });
+  let fresh;
+  try {
+    fresh = await navigator.mediaDevices.getUserMedia({video:{facingMode:{exact:next}}});
+    facing = next;
+  } catch (e) {
+    fresh = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}}).catch(() => null);
+  }
+  if (fresh) {
+    const track = fresh.getVideoTracks()[0];
+    stream.addTrack(track);
+    $("local").srcObject = stream;
+    await sendVideo(track);
+  }
+  $("flip").disabled = false;
+};
+
+// ---- duas câmeras: traseira em tela cheia e frontal num quadro pequeno ----
+let dual = null;
+
+function outgoing(){
+  return dual ? new MediaStream([...stream.getAudioTracks(), dual.track]) : stream;
+}
+
+async function sendVideo(track){
+  const sender = call && call.peerConnection &&
+    call.peerConnection.getSenders().find(s => s.track === null || s.track.kind === "video");
+  if (sender) await sender.replaceTrack(track);
+}
+
+async function player(media){
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.srcObject = media;
+  await v.play();
+  return v;
+}
+
+// confirma que a câmera continua entregando imagens novas
+function hasFrames(v){
+  if (!v.requestVideoFrameCallback) return Promise.resolve(true);
+  return new Promise(done => {
+    let n = 0;
+    const next = () => { if (++n >= 5) done(true); else v.requestVideoFrameCallback(next); };
+    v.requestVideoFrameCallback(next);
+    setTimeout(() => done(false), 2000);
+  });
+}
+
+async function startDual(){
+  if (facing !== "environment") throw new Error("Use primeiro a câmera traseira");
+  const rear = stream.getVideoTracks()[0];
+  const front = await navigator.mediaDevices.getUserMedia({video:{facingMode:{exact:"user"}, width:{ideal:640}}});
+  try {
+    const back = await player(new MediaStream([rear]));
+    const face = await player(front);
+    await new Promise(r => setTimeout(r, 800));
+    const both = await Promise.all([hasFrames(back), hasFrames(face)]);
+    if (rear.readyState !== "live" || rear.muted || both.includes(false)) throw new Error("sem suporte");
+
+    const canvas = document.createElement("canvas");
+    const g = canvas.getContext("2d");
+    const draw = () => {
+      const w = back.videoWidth, h = back.videoHeight;
+      if (!w || !face.videoWidth) return;
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      g.drawImage(back, 0, 0, w, h);
+      const fw = w * 0.3, fh = fw * face.videoHeight / face.videoWidth, m = w * 0.03;
+      g.drawImage(face, m, h - fh - m, fw, fh);
+    };
+    draw();
+    const timer = setInterval(draw, 1000 / 24);
+    const track = canvas.captureStream(24).getVideoTracks()[0];
+    dual = {track, front, timer};
+    $("local").srcObject = new MediaStream([track]);
+    await sendVideo(track);
+  } catch (e) {
+    front.getTracks().forEach(t => t.stop());
+    throw e;
+  }
+}
+
+function stopDual(){
+  if (!dual) return;
+  clearInterval(dual.timer);
+  dual.track.stop();
+  dual.front.getTracks().forEach(t => t.stop());
+  dual = null;
+  $("dual").textContent = "Duas câmeras";
+  $("local").srcObject = stream;
+  const rear = stream.getVideoTracks()[0];
+  if (rear && !ended) sendVideo(rear);
+}
+
+// se o teste derrubar a câmera traseira, abre de novo
+async function restoreCamera(){
+  const old = stream.getVideoTracks()[0];
+  if (old && old.readyState === "live" && !old.muted) { $("local").srcObject = stream; return; }
+  stream.getVideoTracks().forEach(t => { t.stop(); stream.removeTrack(t); });
+  const fresh = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});
+  const track = fresh.getVideoTracks()[0];
+  stream.addTrack(track);
+  $("local").srcObject = stream;
+  await sendVideo(track);
+}
+
+$("dual").onclick = async () => {
+  if (dual) { stopDual(); return; }
+  $("dual").disabled = true; $("flip").disabled = true;
+  try {
+    await startDual();
+    $("dual").textContent = "Uma câmera";
+  } catch (e) {
+    await restoreCamera().catch(() => {});
+    alert(facing === "environment"
+      ? "Este celular ou navegador não permitiu usar as duas câmeras ao mesmo tempo. Use o botão Virar câmera."
+      : "Primeiro vire para a câmera traseira.");
+  }
+  $("dual").disabled = false; $("flip").disabled = false;
+};
+
+$("mic").onclick = () => {
+  micOn = !micOn;
+  stream.getAudioTracks().forEach(t => t.enabled = micOn);
+  $("mic").textContent = micOn ? T.off : T.on;
+};
+
+$("end").onclick = () => {
+  ended = true;
+  stopDual();
+  if (call) call.close();
+  setTimeout(() => { peer.destroy(); }, 300);
+  stream.getTracks().forEach(t => t.stop());
+  $("call").hidden = true; $("start").hidden = false;
+  $("go").hidden = true;
+  $("intro").textContent = isGuest ? T.left : "Visita encerrada. Recarregue a página para criar outra.";
+};
+
+async function keepAwake(){
+  try { await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && stream && !ended) { keepAwake(); reconnect(); }
+});
+</script>
+</body>
+</html>

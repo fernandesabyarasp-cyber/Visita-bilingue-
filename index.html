@@ -21,6 +21,8 @@ video{position:fixed;background:#000}
 body.host #local{inset:0;width:100%;height:100%;max-width:none;border-radius:0;object-fit:contain}
 body.host #remote{inset:auto;right:12px;top:12px;width:30%;max-width:170px;height:auto;aspect-ratio:3/4;object-fit:cover;border-radius:10px;z-index:1}
 #status,#bar{z-index:2}
+body.host #bar{grid-template-columns:repeat(3,1fr);gap:6px}
+body.host #bar button{font-size:13px;padding:10px 4px}
 #sound{position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);z-index:3;white-space:nowrap}
 </style>
 </head>
@@ -263,7 +265,7 @@ async function startDual(){
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       g.drawImage(back, 0, 0, w, h);
       const fw = w * 0.3, fh = fw * face.videoHeight / face.videoWidth, m = w * 0.03;
-      g.drawImage(face, m, h - fh - m, fw, fh);
+      g.drawImage(face, m, h * 0.11, fw, fh);   // no alto, para os botões não cobrirem
     };
     draw();
     const timer = setInterval(draw, 1000 / 24);

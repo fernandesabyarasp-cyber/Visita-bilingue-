@@ -24,12 +24,16 @@ body.host #remote{inset:auto;right:12px;top:12px;width:30%;max-width:170px;heigh
 body.host #bar{grid-template-columns:repeat(3,1fr);gap:6px}
 body.host #bar button{font-size:13px;padding:10px 4px}
 #sound{position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);z-index:3;white-space:nowrap}
+#pin{font-size:18px;padding:14px;border-radius:12px;border:1px solid #555;background:#1c1c1c;color:#fff;text-align:center}
+#caption{position:fixed;left:8px;right:8px;bottom:calc(150px + env(safe-area-inset-bottom));z-index:2;background:#000c;border-radius:10px;padding:10px;font-size:19px;line-height:1.35;text-align:center}
+#tr{grid-column:auto}
 </style>
 </head>
 <body>
 <div id="start">
   <h1>Visita Bilíngue</h1>
   <p id="intro"></p>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN da tradução">
   <button id="go" class="main"></button>
   <p id="error" role="alert"></p>
 </div>
@@ -39,7 +43,10 @@ body.host #bar button{font-size:13px;padding:10px 4px}
   <video id="local" autoplay playsinline muted></video>
   <div id="status"></div>
   <button id="sound" class="main" hidden></button>
+  <div id="caption" aria-live="polite" hidden></div>
+  <audio id="voice" autoplay></audio>
   <div id="bar">
+    <button id="tr" class="main" hidden></button>
     <button id="share" class="main"></button>
     <button id="flip"></button>
     <button id="dual">Duas câmeras</button>
@@ -50,20 +57,21 @@ body.host #bar button{font-size:13px;padding:10px 4px}
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
-const room = location.hash.slice(1);
+const [room = "", keyExp, keySig] = location.hash.slice(1).split(".");
+let key = keySig ? keyExp + "." + keySig : "";   // autorização para traduzir
 const isGuest = !!room;            // quem abre o link é o cliente (inglês)
 const T = isGuest ? {
   intro:"You were invited to a live property tour. Allow camera and microphone when asked.",
   go:"Join the visit", flip:"Switch camera", off:"Mute", on:"Unmute", end:"Leave",
   wait:"Connecting to your agent…", live:"Connected", left:"The call has ended.",
   denied:"Please allow camera and microphone, and open this link in Chrome or Safari.",
-  fail:"Could not connect. Check your internet and reload the page.", tap:"Tap to hear the sound", net:"Network problem. Retrying…"
+  fail:"Could not connect. Check your internet and reload the page.", tap:"Tap to hear the sound", net:"Network problem. Retrying…", tr:"Translate", trOff:"Stop translation", trWait:"Starting translation…", trFail:"Translation failed"
 } : {
   intro:"Crie a visita e envie o link ao cliente.",
   go:"Criar visita", flip:"Virar câmera", off:"Desligar microfone", on:"Ligar microfone", end:"Encerrar",
   wait:"Envie o link e aguarde o cliente…", live:"Cliente conectado", left:"O cliente saiu. O mesmo link continua valendo.",
   denied:"Permita o uso da câmera e do microfone e abra a página no Chrome ou Safari.",
-  fail:"Não foi possível conectar. Verifique a internet e recarregue a página.", tap:"Toque para ouvir o som", net:"Falha de rede na ligação. Peça ao cliente para abrir o link de novo."
+  fail:"Não foi possível conectar. Verifique a internet e recarregue a página.", tap:"Toque para ouvir o som", net:"Falha de rede na ligação. Peça ao cliente para abrir o link de novo.", tr:"Traduzir", trOff:"Parar tradução", trWait:"Ligando a tradução…", trFail:"A tradução falhou"
 };
 const $ = id => document.getElementById(id);
 document.documentElement.lang = isGuest ? "en" : "pt-BR";
@@ -74,6 +82,9 @@ $("mic").textContent = T.off;
 $("end").textContent = T.end;
 $("share").textContent = "Enviar link";
 $("sound").textContent = T.tap;
+$("tr").textContent = T.tr;
+$("pin").hidden = isGuest;
+try { $("pin").value = localStorage.getItem("vbPin") || ""; } catch (e) {}
 document.body.classList.toggle("host", !isGuest);
 $("share").hidden = isGuest;
 $("dual").hidden = isGuest;
@@ -90,6 +101,21 @@ function newId(){
 $("go").onclick = async () => {
   if (typeof Peer === "undefined") { $("error").textContent = T.fail; return; }
   $("go").disabled = true;
+  $("error").textContent = "";
+  if (!isGuest) {
+    hostId = newId(); key = "";
+    const pin = $("pin").value.trim();
+    if (pin) {
+      try {
+        key = (await api({action:"visit", pin, room:hostId})).key;
+        try { localStorage.setItem("vbPin", pin); } catch (e) {}
+      } catch (e) {
+        $("error").textContent = e.message === "pin" ? "PIN incorreto." :
+          "Tradução indisponível (" + e.message + "). Apague o PIN para entrar sem tradução.";
+        $("go").disabled = false; return;
+      }
+    }
+  }
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video:{facingMode:facing, width:{ideal:1280}},
@@ -102,11 +128,12 @@ $("go").onclick = async () => {
   $("start").hidden = true; $("call").hidden = false;
   status(T.wait);
   keepAwake();
+  $("tr").hidden = !key;
   connect();
 };
 
 function connect(){
-  hostId = isGuest ? room : newId();
+  if (isGuest) hostId = room;
   peer = isGuest ? new Peer() : new Peer(hostId);
 
   peer.on("open", () => { if (isGuest) dial(); });
@@ -142,7 +169,7 @@ function dial(){
   setTimeout(() => {
     const pc = c.peerConnection;
     if (ended || call !== c || (pc && /connected|completed/.test(pc.iceConnectionState))) return;
-    call = null; c.close(); status(T.net); dial();
+    stopTranslation(); call = null; c.close(); status(T.net); dial();
   }, 15000);
 }
 
@@ -160,19 +187,94 @@ function attach(c){
   call = c;
   c.on("stream", remote => {
     if (call !== c || $("remote").srcObject === remote) return;
+    const again = !!tr;
+    stopTranslation();
     $("remote").srcObject = remote;
     playRemote();
+    if (again) startTranslation();
   });
   c.on("close", () => {
     if (ended || call !== c) return;
-    call = null; $("remote").srcObject = null; $("sound").hidden = true; status(T.left);
+    stopTranslation(); call = null; $("remote").srcObject = null; $("sound").hidden = true; status(T.left);
   });
 }
+
+// ---- tradução: o que o outro fala chega em voz e legenda no seu idioma ----
+let tr = null;
+
+async function api(body){
+  const r = await fetch("/api/token", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || String(r.status));
+  return data;
+}
+
+async function startTranslation(){
+  const remote = $("remote").srcObject;
+  const source = remote && remote.getAudioTracks()[0];
+  if (!source) { caption(T.wait); return; }
+  const session = tr = {live:false, text:""};
+  $("tr").textContent = T.trOff;
+  caption(T.trWait);
+  $("voice").play().catch(() => {});        // libera o áudio enquanto há o toque
+  try {
+    const {value} = await api({action:"token", room:hostId, key, lang:isGuest ? "en" : "pt"});
+    if (tr !== session) return;
+    const pc = session.pc = new RTCPeerConnection();
+    pc.addTrack(source, new MediaStream([source]));
+    pc.ontrack = e => {
+      if (tr !== session) return;
+      $("voice").srcObject = e.streams[0] || new MediaStream([e.track]);
+      $("voice").play().catch(() => {});
+    };
+    const events = session.events = pc.createDataChannel("oai-events");
+    events.onmessage = m => {
+      if (tr !== session) return;
+      const ev = JSON.parse(m.data);
+      if (ev.type === "session.output_transcript.delta") {
+        session.text = (session.text + ev.delta).slice(-140);
+        caption(session.text);
+      } else if (ev.type === "error") caption(T.trFail + ": " + ((ev.error && ev.error.message) || ""));
+    };
+    pc.onconnectionstatechange = () => {
+      if (tr !== session) return;
+      if (pc.connectionState === "connected") { session.live = true; $("remote").muted = true; caption("…"); }
+      if (pc.connectionState === "failed") { stopTranslation(); caption(T.trFail); }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    const r = await fetch("https://api.openai.com/v1/realtime/translations/calls", {
+      method:"POST", body:pc.localDescription.sdp,
+      headers:{Authorization:"Bearer " + value, "Content-Type":"application/sdp"}
+    });
+    if (!r.ok) throw new Error("openai " + r.status);
+    const sdp = await r.text();
+    if (tr !== session) return;
+    await pc.setRemoteDescription({type:"answer", sdp});
+  } catch (e) {
+    if (tr !== session) return;
+    stopTranslation();
+    caption(T.trFail + " (" + e.message + ")");
+  }
+}
+
+function stopTranslation(){
+  if (!tr) return;
+  const old = tr; tr = null;
+  try { old.events.send(JSON.stringify({type:"session.close"})); } catch (e) {}
+  if (old.pc) old.pc.close();
+  $("voice").srcObject = null;
+  $("remote").muted = false;
+  $("caption").hidden = true;
+  $("tr").textContent = T.tr;
+}
+
+function caption(text){ $("caption").textContent = text; $("caption").hidden = false; }
+$("tr").onclick = () => tr ? stopTranslation() : startTranslation();
 
 // se o navegador bloquear o som, mostra a imagem sem som e um botão para ligar o áudio
 async function playRemote(){
   const v = $("remote");
-  v.muted = false;
+  v.muted = !!(tr && tr.live);   // com a tradução ligada, o som original fica mudo
   try { await v.play(); $("sound").hidden = true; }
   catch (e) {
     if (e.name !== "NotAllowedError") return;
@@ -184,7 +286,7 @@ async function playRemote(){
 $("sound").onclick = playRemote;
 
 $("share").onclick = async () => {
-  const url = location.origin + location.pathname + "#" + hostId;
+  const url = location.origin + location.pathname + "#" + hostId + (key ? "." + key : "");
   const text = "Join our live property tour: " + url;
   try {
     if (navigator.share) await navigator.share({text});
@@ -326,6 +428,7 @@ $("mic").onclick = () => {
 
 $("end").onclick = () => {
   ended = true;
+  stopTranslation();
   stopDual();
   if (call) call.close();
   setTimeout(() => { peer.destroy(); }, 300);
